@@ -1,6 +1,5 @@
 // File: app/home/contacts.tsx
-
-import { useEffect, useState, useRef } from 'react';
+import { useState } from 'react';
 import {
   View,
   Text,
@@ -9,207 +8,252 @@ import {
   TouchableOpacity,
   Modal,
   TextInput,
-  Pressable,
   ActivityIndicator,
-  RefreshControl,
-  Alert,
+  ScrollView,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import { FAB } from 'react-native-paper';
+import { useChatEngine } from '../../lib/ChatEngineContext';
+import type { TransportKind } from '../../lib/protocol';
 
-const CONTACTS_KEY = 'chatit_e_contacts';
+const TRANSPORT_TAG: Record<TransportKind, string> = {
+  wifi_direct: 'WD',
+  internet: 'NET',
+  bluetooth: 'BT',
+  sms: 'SMS',
+};
 
 export default function ContactsScreen() {
-  const [username, setUsername] = useState('');
-  const [contacts, setContacts] = useState<string[]>([]);
-  const [statuses, setStatuses] = useState<Record<string, boolean>>({});
+  const router = useRouter();
+  const {
+    contacts,
+    discoveredPeers,
+    router: transportRouter,
+    lookupAndAddContact,
+    addContactFromCard,
+    updateContactPhone,
+    connectDiscoveredPeer,
+  } = useChatEngine();
+
   const [modalVisible, setModalVisible] = useState(false);
-  const [newContact, setNewContact] = useState('');
+  const [mode, setMode] = useState<'username' | 'card'>('username');
+  const [input, setInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const router = useRouter();
-  const wsRef = useRef<WebSocket | null>(null);
 
-  useEffect(() => {
-    const loadData = async () => {
-      const storedUsername = await AsyncStorage.getItem('chatit_e_username');
-      const storedContacts = await AsyncStorage.getItem(CONTACTS_KEY);
-      if (storedUsername) setUsername(storedUsername);
-      if (storedContacts) setContacts(JSON.parse(storedContacts));
-    };
-    loadData();
-  }, []);
-
-  const refreshStatuses = () => {
-    if (contacts.length === 0) return;
-
-    setStatuses({});
-    setRefreshing(true);
-
-    const ws = new WebSocket('ws://localhost:9000');
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      ws.send(
-        JSON.stringify({
-          type: 'register',
-          payload: { username: `status-checker-${Date.now()}` },
-        })
-      );
-
-      contacts.forEach((contact) => {
-        ws.send(
-          JSON.stringify({
-            type: 'signal',
-            to: contact,
-            payload: { type: 'ping' },
-          })
-        );
-      });
-    };
-
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      if (data.type === 'signal' && data.payload.type === 'pong') {
-        setStatuses((prev) => ({ ...prev, [data.from]: true }));
-      }
-    };
-
-    setTimeout(() => {
-      ws.close();
-      setRefreshing(false);
-    }, 2500);
-  };
-
-  const persistContacts = async (updated: string[]) => {
-    setContacts(updated);
-    await AsyncStorage.setItem(CONTACTS_KEY, JSON.stringify(updated));
-  };
-
-  const handleSelectContact = (contact: string) => {
-    router.push({
-      pathname: '/chat/[contact]' as const,
-      params: { contact },
-    });
-  };
-
-  const validateAndAddContact = async () => {
-    const clean = newContact.trim();
-    if (!clean || contacts.includes(clean)) return;
-
+  const handleAdd = async () => {
+    const clean = input.trim();
+    if (!clean) {
+      setError(mode === 'username' ? 'Enter a username' : 'Paste Contact Card JSON');
+      return;
+    }
     setLoading(true);
     setError('');
 
     try {
-      const ws = new WebSocket('ws://localhost:9000');
-      ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'register',
-            payload: { username: `temp-${Date.now()}` },
-          })
-        );
-
-        ws.send(
-          JSON.stringify({
-            type: 'signal',
-            to: clean,
-            payload: { type: 'ping' },
-          })
-        );
-
-        setTimeout(() => {
-          ws.close();
-          setError('User not found or offline');
-          setLoading(false);
-        }, 2000);
-      };
-
-      ws.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        if (data.type === 'signal' && data.payload.type === 'pong') {
-          persistContacts([...contacts, clean]);
-          setNewContact('');
-          setModalVisible(false);
-          setLoading(false);
+      let addedUsername: string | null = null;
+      if (mode === 'username') {
+        const res = await lookupAndAddContact(clean);
+        if (!res.contact) {
+          setError(res.error ?? 'User not found');
+          return;
         }
-      };
+        addedUsername = res.contact.username;
+      } else {
+        const added = await addContactFromCard(clean);
+        addedUsername = added.username;
+      }
+      if (addedUsername && phoneInput.trim()) {
+        await updateContactPhone(addedUsername, phoneInput.trim());
+      }
+      setInput('');
+      setPhoneInput('');
+      setModalVisible(false);
     } catch (err) {
-      setError('Connection failed');
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
       setLoading(false);
     }
   };
 
-  const handleLogout = async () => {
-    Alert.alert('Logout', 'This will clear all chats and your username. Continue?', [
-      {
-        text: 'Cancel',
-        style: 'cancel',
-      },
-      {
-        text: 'Yes',
-        onPress: async () => {
-          const keys = await AsyncStorage.getAllKeys();
-          const threadKeys = keys.filter((key) => key.startsWith('chatit_e_thread_'));
-          await AsyncStorage.multiRemove([...threadKeys, CONTACTS_KEY, 'chatit_e_username']);
-          setContacts([]);
-          setUsername('');
-          router.replace('/');
-        },
-      },
-    ]);
+  const renderAvailability = (username: string, hasPhone: boolean) => {
+    const active: TransportKind[] = [];
+    (['wifi_direct', 'internet', 'bluetooth'] as TransportKind[]).forEach((kind) => {
+      const adapter = transportRouter?.getTransport(kind);
+      if (adapter && adapter.isPeerReachable(username)) {
+        active.push(kind);
+      }
+    });
+    if (hasPhone && transportRouter?.isTransportEnabled('sms')) {
+      active.push('sms');
+    }
+    if (active.length === 0) {
+      return <Text style={styles.offlineTag}>Offline</Text>;
+    }
+    return (
+      <View style={styles.tagsRow}>
+        {active.map((kind) => (
+          <View
+            key={kind}
+            style={[styles.tagPill, kind === 'sms' && styles.smsPill]}
+          >
+            <Text style={[styles.tagText, kind === 'sms' && styles.smsText]}>
+              {TRANSPORT_TAG[kind]}
+            </Text>
+          </View>
+        ))}
+      </View>
+    );
   };
 
   return (
     <View style={styles.container}>
-      <Text style={styles.header}>Welcome, {username}</Text>
-      <Text style={styles.help}>Pull down to refresh contact statuses</Text>
-
-      <FlatList
-        data={contacts}
-        keyExtractor={(item) => item}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refreshStatuses} />}
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            onPress={() => handleSelectContact(item)}
-            style={styles.item}
-          >
-            <View style={styles.contactRow}>
-              <View
-                style={[styles.statusDot, { backgroundColor: statuses[item] ? '#0f0' : '#555' }]}
-              />
-              <Text style={styles.text}>{item}</Text>
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        <Text style={styles.sectionTitle}>Nearby Offline Peers (Wi-Fi Direct / BT)</Text>
+        {discoveredPeers.length === 0 ? (
+          <Text style={styles.emptySmall}>
+            Scanning for nearby chat-itE devices...
+          </Text>
+        ) : (
+          discoveredPeers.map((peer) => (
+            <View key={`${peer.transport}:${peer.peerId}`} style={styles.peerRow}>
+              <View>
+                <Text style={styles.peerName}>{peer.username || peer.address}</Text>
+                <Text style={styles.peerMeta}>
+                  {TRANSPORT_TAG[peer.transport]} · {peer.address}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.connectBtn}
+                onPress={() => void connectDiscoveredPeer(peer)}
+              >
+                <Text style={styles.connectBtnText}>Connect</Text>
+              </TouchableOpacity>
             </View>
-          </TouchableOpacity>
+          ))
         )}
-        ListEmptyComponent={<Text style={styles.empty}>No contacts yet. Tap + to add one.</Text>}
+
+        <Text style={[styles.sectionTitle, { marginTop: 24 }]}>Saved Contacts</Text>
+        <FlatList
+          data={contacts}
+          scrollEnabled={false}
+          keyExtractor={(item) => item.username}
+          renderItem={({ item }) => (
+            <TouchableOpacity
+              style={styles.contactItem}
+              onPress={() =>
+                router.push({
+                  pathname: '/chat/[contact]' as const,
+                  params: { contact: item.username },
+                })
+              }
+            >
+              <View style={styles.contactInfo}>
+                <Text style={styles.contactName}>
+                  {item.verified ? '🛡 ' : ''}
+                  {item.displayName || item.username}
+                </Text>
+                <Text style={styles.contactMeta}>
+                  @{item.username}
+                  {item.lastTransport ? ` · last via ${TRANSPORT_TAG[item.lastTransport]}` : ''}
+                </Text>
+              </View>
+              {renderAvailability(item.username, Boolean(item.phoneNumber))}
+            </TouchableOpacity>
+          )}
+          ListEmptyComponent={
+            <Text style={styles.emptySmall}>
+              No saved contacts yet. Tap + to lookup by username or import an offline Contact Card.
+            </Text>
+          }
+        />
+      </ScrollView>
+
+      <FAB
+        icon="account-plus"
+        style={styles.fab}
+        color="#fff"
+        onPress={() => {
+          setError('');
+          setModalVisible(true);
+        }}
       />
 
-      <FAB icon="plus" style={styles.fab} onPress={() => setModalVisible(true)} color="white" />
-      <FAB icon="logout" style={styles.logoutFab} onPress={handleLogout} color="white" />
-
-      <Modal visible={modalVisible} transparent animationType="slide">
+      <Modal visible={modalVisible} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <Text style={styles.modalTitle}>Add Contact</Text>
+
+            <View style={styles.modeSwitch}>
+              <TouchableOpacity
+                style={[styles.modeBtn, mode === 'username' && styles.modeBtnActive]}
+                onPress={() => {
+                  setMode('username');
+                  setError('');
+                  setInput('');
+                }}
+              >
+                <Text style={styles.modeText}>Server Lookup</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modeBtn, mode === 'card' && styles.modeBtnActive]}
+                onPress={() => {
+                  setMode('card');
+                  setError('');
+                  setInput('');
+                }}
+              >
+                <Text style={styles.modeText}>Offline Card</Text>
+              </TouchableOpacity>
+            </View>
+
             <TextInput
-              style={styles.modalInput}
-              placeholder="Enter username"
+              value={input}
+              onChangeText={setInput}
+              placeholder={
+                mode === 'username'
+                  ? 'Enter username (e.g. alice)'
+                  : 'Paste Contact Card JSON from Settings'
+              }
               placeholderTextColor="#888"
-              value={newContact}
-              onChangeText={setNewContact}
+              style={[styles.modalInput, mode === 'card' && styles.multilineInput]}
+              autoCapitalize="none"
+              multiline={mode === 'card'}
             />
-            {error !== '' && <Text style={styles.error}>{error}</Text>}
-            {loading && <ActivityIndicator color="#0a84ff" style={{ marginBottom: 12 }} />}
+
+            <TextInput
+              value={phoneInput}
+              onChangeText={setPhoneInput}
+              placeholder="Optional phone # for emergency SMS (e.g. +919876543210)"
+              placeholderTextColor="#888"
+              style={styles.modalInput}
+              keyboardType="phone-pad"
+            />
+
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+
             <View style={styles.modalButtons}>
-              <Pressable onPress={() => setModalVisible(false)} style={styles.btnCancel}>
-                <Text style={styles.btnText}>Cancel</Text>
-              </Pressable>
-              <Pressable onPress={validateAndAddContact} style={styles.btnAdd}>
-                <Text style={styles.btnText}>Add</Text>
-              </Pressable>
+              <TouchableOpacity
+                style={styles.btnCancel}
+                onPress={() => {
+                  setModalVisible(false);
+                  setError('');
+                }}
+              >
+                <Text style={styles.btnCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.btnAdd}
+                onPress={() => void handleAdd()}
+                disabled={loading}
+              >
+                {loading ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.btnText}>Add</Text>
+                )}
+              </TouchableOpacity>
             </View>
           </View>
         </View>
@@ -222,100 +266,194 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#121212',
-    padding: 16,
   },
-  header: {
-    color: 'white',
-    fontSize: 20,
-    marginBottom: 4,
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 100,
+  },
+  sectionTitle: {
+    color: '#999',
+    fontSize: 12,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginBottom: 8,
+  },
+  emptySmall: {
+    color: '#666',
+    fontSize: 13,
+    paddingVertical: 10,
+  },
+  peerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#1c1c1e',
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#2c2c2e',
+  },
+  peerName: {
+    color: '#fff',
+    fontSize: 15,
     fontWeight: '600',
   },
-  help: {
+  peerMeta: {
     color: '#888',
     fontSize: 12,
-    marginBottom: 10,
+    marginTop: 2,
   },
-  item: {
-    padding: 12,
-    backgroundColor: '#1e1e1e',
-    marginVertical: 6,
+  connectBtn: {
+    backgroundColor: '#30d158',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: 8,
   },
-  contactRow: {
+  connectBtnText: {
+    color: '#000',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  contactItem: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
+    padding: 14,
+    backgroundColor: '#1c1c1e',
+    borderRadius: 10,
+    marginBottom: 8,
   },
-  statusDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    marginRight: 10,
+  contactInfo: {
+    flex: 1,
+    marginRight: 8,
   },
-  text: {
+  contactName: {
     color: '#fff',
     fontSize: 16,
+    fontWeight: '600',
   },
-  empty: {
+  contactMeta: {
     color: '#888',
-    marginTop: 20,
-    textAlign: 'center',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  tagsRow: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  tagPill: {
+    backgroundColor: '#0a84ff33',
+    borderColor: '#0a84ff',
+    borderWidth: 1,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  tagText: {
+    color: '#0a84ff',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  smsPill: {
+    backgroundColor: '#ff9f0a22',
+    borderColor: '#ff9f0a',
+  },
+  smsText: {
+    color: '#ff9f0a',
+  },
+  offlineTag: {
+    color: '#666',
+    fontSize: 12,
   },
   fab: {
     position: 'absolute',
     right: 20,
-    bottom: 90,
+    bottom: 24,
     backgroundColor: '#0a84ff',
-  },
-  logoutFab: {
-    position: 'absolute',
-    right: 20,
-    bottom: 30,
-    backgroundColor: '#ff4d4f',
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: '#000000aa',
+    backgroundColor: '#000000bb',
     justifyContent: 'center',
     padding: 20,
   },
   modalBox: {
     backgroundColor: '#1e1e1e',
     padding: 20,
-    borderRadius: 12,
+    borderRadius: 14,
   },
   modalTitle: {
     color: 'white',
     fontSize: 18,
-    marginBottom: 12,
+    fontWeight: '700',
+    marginBottom: 14,
+  },
+  modeSwitch: {
+    flexDirection: 'row',
+    marginBottom: 14,
+    backgroundColor: '#2c2c2e',
+    borderRadius: 8,
+    padding: 2,
+  },
+  modeBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    alignItems: 'center',
+    borderRadius: 6,
+  },
+  modeBtnActive: {
+    backgroundColor: '#0a84ff',
+  },
+  modeText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
   },
   modalInput: {
     borderWidth: 1,
-    borderColor: '#333',
+    borderColor: '#3a3a3c',
     backgroundColor: '#2a2a2a',
     color: '#fff',
     borderRadius: 8,
-    padding: 10,
-    marginBottom: 8,
+    padding: 12,
+    marginBottom: 10,
+    fontSize: 14,
+  },
+  multilineInput: {
+    minHeight: 110,
+    textAlignVertical: 'top',
   },
   modalButtons: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
+    alignItems: 'center',
+    marginTop: 6,
   },
   btnCancel: {
-    marginRight: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginRight: 8,
+  },
+  btnCancelText: {
+    color: '#aaa',
+    fontWeight: '600',
   },
   btnAdd: {
     backgroundColor: '#0a84ff',
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     paddingVertical: 10,
-    borderRadius: 6,
+    borderRadius: 8,
+    minWidth: 70,
+    alignItems: 'center',
   },
   btnText: {
     color: 'white',
     fontWeight: '600',
   },
   error: {
-    color: '#ff4d4f',
+    color: '#ff453a',
     marginBottom: 8,
     fontSize: 13,
   },

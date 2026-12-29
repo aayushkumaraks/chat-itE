@@ -6,12 +6,23 @@ export default function HomeLayout() {
   return (
     <Tabs
       screenOptions={{
-        tabBarStyle: { backgroundColor: '#1c1c1e', borderTopColor: '#333' },
-        tabBarActiveTintColor: '#fff',
+        tabBarStyle: { backgroundColor: '#1c1c1e', borderTopColor: '#2c2c2e' },
+        tabBarActiveTintColor: '#0a84ff',
         tabBarInactiveTintColor: '#888',
-        headerShown: false,
+        headerStyle: { backgroundColor: '#1c1c1e' },
+        headerTintColor: '#fff',
+        headerTitleStyle: { fontWeight: '600' },
       }}
     >
+      <Tabs.Screen
+        name="messages"
+        options={{
+          title: 'Messages',
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="chatbubble-ellipses-outline" size={size} color={color} />
+          ),
+        }}
+      />
       <Tabs.Screen
         name="contacts"
         options={{
@@ -22,11 +33,20 @@ export default function HomeLayout() {
         }}
       />
       <Tabs.Screen
-        name="messages"
+        name="radar"
         options={{
-          title: 'Messages',
+          title: 'Radar',
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="chatbubble-ellipses-outline" size={size} color={color} />
+            <Ionicons name="compass-outline" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="settings"
+        options={{
+          title: 'Settings',
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="settings-outline" size={size} color={color} />
           ),
         }}
       />
