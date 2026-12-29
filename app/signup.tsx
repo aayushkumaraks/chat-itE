@@ -1,15 +1,17 @@
-import { useState, useEffect, useRef } from 'react';
+// File: app/signup.tsx
+import { useState } from 'react';
 import {
   View,
   Text,
   TextInput,
-  Button,
   StyleSheet,
   Alert,
   Pressable,
+  TouchableOpacity,
+  ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useChatEngine } from '../lib/ChatEngineContext';
 
 const generateUsername = () => {
   const animals = ['fox', 'lion', 'panda', 'tiger', 'wolf', 'otter', 'koala', 'hawk'];
@@ -21,48 +23,26 @@ const generateUsername = () => {
 export default function Signup() {
   const [username, setUsername] = useState('');
   const [suggested, setSuggested] = useState(generateUsername());
+  const [creating, setCreating] = useState(false);
   const router = useRouter();
-  const socketRef = useRef<WebSocket | null>(null);
-
-  useEffect(() => {
-    const socket = new WebSocket('ws://localhost:9000');
-    socketRef.current = socket;
-
-    socket.onopen = () => {
-      console.log('✅ WebSocket connected');
-    };
-
-    socket.onerror = (e) => {
-      console.error('❌ WebSocket error:', e);
-    };
-
-    return () => {
-      socket.close();
-    };
-  }, []);
+  const { createAccount } = useChatEngine();
 
   const handleSignup = async () => {
     const name = username.trim().toLowerCase();
-
     if (!name) {
-      return Alert.alert('Username required');
+      Alert.alert('Username required', 'Choose a username to create your offline E2EE identity.');
+      return;
     }
 
-    const socket = socketRef.current;
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      return Alert.alert('WebSocket not connected');
+    setCreating(true);
+    try {
+      await createAccount(name);
+      router.replace('/home/messages');
+    } catch (err) {
+      Alert.alert('Failed to create identity', String(err));
+    } finally {
+      setCreating(false);
     }
-
-    // Register with the server
-    socket.send(
-      JSON.stringify({
-        type: 'register',
-        payload: { username: name },
-      })
-    );
-
-    await AsyncStorage.setItem('chatit_e_username', name);
-    router.replace('/home');
   };
 
   const applySuggestion = () => {
@@ -72,7 +52,10 @@ export default function Signup() {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Choose a Username</Text>
+      <Text style={styles.title}>Create Offline Identity</Text>
+      <Text style={styles.subtitle}>
+        Generates Ed25519 + X25519 keys locally on your device. No internet or phone number required.
+      </Text>
       <TextInput
         value={username}
         onChangeText={setUsername}
@@ -80,8 +63,19 @@ export default function Signup() {
         style={styles.input}
         placeholderTextColor="#888"
         autoCapitalize="none"
+        autoCorrect={false}
       />
-      <Button title="Sign Up" onPress={handleSignup} />
+      <TouchableOpacity
+        style={[styles.btn, creating && styles.btnDisabled]}
+        onPress={handleSignup}
+        disabled={creating}
+      >
+        {creating ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <Text style={styles.btnText}>Create Identity</Text>
+        )}
+      </TouchableOpacity>
       <Pressable onPress={applySuggestion}>
         <Text style={styles.suggest}>Try "{suggested}"</Text>
       </Pressable>
@@ -94,26 +88,49 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#121212',
     justifyContent: 'center',
-    padding: 20,
+    padding: 24,
   },
   title: {
     color: 'white',
-    fontSize: 22,
-    marginBottom: 16,
+    fontSize: 24,
+    fontWeight: '700',
+    marginBottom: 8,
     textAlign: 'center',
+  },
+  subtitle: {
+    color: '#999',
+    fontSize: 13,
+    marginBottom: 24,
+    textAlign: 'center',
+    lineHeight: 18,
   },
   input: {
     borderWidth: 1,
     borderColor: '#333',
     backgroundColor: '#1e1e1e',
     color: '#fff',
-    padding: 10,
-    borderRadius: 8,
-    marginBottom: 20,
+    padding: 14,
+    borderRadius: 10,
+    marginBottom: 16,
+    fontSize: 16,
+  },
+  btn: {
+    backgroundColor: '#0a84ff',
+    paddingVertical: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  btnDisabled: {
+    opacity: 0.6,
+  },
+  btnText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
   },
   suggest: {
     color: '#bbb',
-    marginTop: 15,
+    marginTop: 18,
     textAlign: 'center',
     textDecorationLine: 'underline',
   },

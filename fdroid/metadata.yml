@@ -1,0 +1,48 @@
+# F-Droid metadata draft for com.chatite.app (pure AOSP, zero Google Play Services)
+Categories:
+  - Connectivity
+  - Security
+License: MIT
+AuthorName: Aayush Kumar
+AuthorEmail: aayushkumar90264@gmail.com
+SourceCode: https://github.com/aayushkumaraks/chat-itE
+IssueTracker: https://github.com/aayushkumaraks/chat-itE/issues
+
+AutoName: Chatit-E
+Summary: Offline-first E2EE P2P messenger (Wi-Fi Direct, Bluetooth, Internet, SMS)
+Description: |-
+  Chatit-E is an open-source, end-to-end encrypted peer-to-peer messenger built
+  with zero Google Play Services or Firebase dependencies.
+
+  MVP transports:
+  * Wi-Fi Direct (AOSP WifiP2pManager + DNS-SD)
+  * Bluetooth (BLE discovery + Classic RFCOMM)
+  * Internet (WebRTC + self-hosted E2EE signaling/relay server)
+
+  The F-Droid flavor enables background SMS permissions (SEND_SMS, RECEIVE_SMS,
+  READ_SMS) to support the upcoming encrypted SmsManager emergency fallback.
+
+RepoType: git
+Repo: https://github.com/aayushkumaraks/chat-itE.git
+
+Builds:
+  - versionName: 1.0.0
+    versionCode: 1
+    commit: main
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y openjdk-21-jdk-headless nodejs npm
+    init:
+      - cd ../..
+      - npm ci
+      - npx expo prebuild --platform android --clean --no-install
+    gradle:
+      - yes
+    prebuild:
+      - sed -i -e '/com.google.android.gms/d' -e '/firebase/d' build.gradle
+
+AutoUpdateMode: None
+UpdateCheckMode: Tags
+CurrentVersion: 1.0.0
+CurrentVersionCode: 1

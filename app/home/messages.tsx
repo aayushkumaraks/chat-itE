@@ -1,91 +1,99 @@
-import { useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  FlatList,
-  StyleSheet,
-  TouchableOpacity,
-} from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+// File: app/home/messages.tsx
+import { View, Text, FlatList, StyleSheet, TouchableOpacity } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useChatEngine } from '../../lib/ChatEngineContext';
+import type { TransportKind } from '../../lib/protocol';
 
-interface ThreadPreview {
-  contact: string;
-  lastMessage: string;
-  timestamp: string;
+const TRANSPORT_LABEL: Record<TransportKind, string> = {
+  wifi_direct: 'Wi-Fi Direct',
+  internet: 'Internet',
+  bluetooth: 'Bluetooth',
+  sms: 'SMS',
+};
+
+function formatTime(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-const THREAD_PREFIX = 'chatit_e_thread_';
-
 export default function MessagesScreen() {
-  const [username, setUsername] = useState('');
-  const [threads, setThreads] = useState<ThreadPreview[]>([]);
   const router = useRouter();
+  const { identity, threads, transportStatuses } = useChatEngine();
 
-  useEffect(() => {
-    const loadThreads = async () => {
-      const storedUsername = await AsyncStorage.getItem('chatit_e_username');
-      if (storedUsername) setUsername(storedUsername);
-
-      const allKeys = await AsyncStorage.getAllKeys();
-      const threadKeys = allKeys.filter((key) => key.startsWith(THREAD_PREFIX));
-
-      const previews: ThreadPreview[] = [];
-
-      for (const key of threadKeys) {
-        const raw = await AsyncStorage.getItem(key);
-        if (!raw) continue;
-
-        const messages = JSON.parse(raw);
-        if (!messages.length) continue;
-
-        const last = messages[0];
-        const contact = key.replace(THREAD_PREFIX, '');
-
-        previews.push({
-          contact,
-          lastMessage: last.text,
-          timestamp: last.timestamp,
-        });
-      }
-
-      // Sort by most recent
-      previews.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
-      setThreads(previews);
-    };
-
-    loadThreads();
-  }, []);
-
-  const handleSelectThread = (contact: string) => {
-    router.push({
-      pathname: '/chat/[contact]' as const,
-      params: { contact },
-    });
-  };
+  const activeLabels = transportStatuses
+    .filter((s) => s.enabled && (s.state === 'connected' || s.state === 'discovering' || s.state === 'advertising'))
+    .map((s) => TRANSPORT_LABEL[s.name]);
 
   return (
     <View style={styles.container}>
-      <Text style={styles.header}>Welcome, {username}</Text>
+      <View style={styles.statusBanner}>
+        <Text style={styles.identityText}>@{identity?.username ?? '...'}</Text>
+        <Text style={styles.bannerText}>
+          {activeLabels.length > 0 ? activeLabels.join(' · ') : 'Offline mode (messages queue locally)'}
+        </Text>
+      </View>
 
       <FlatList
         data={threads}
-        keyExtractor={(item) => item.contact}
+        keyExtractor={(item) => item.contactUsername}
         renderItem={({ item }) => (
           <TouchableOpacity
-            onPress={() => handleSelectThread(item.contact)}
+            onPress={() =>
+              router.push({
+                pathname: '/chat/[contact]' as const,
+                params: { contact: item.contactUsername },
+              })
+            }
             style={styles.item}
           >
-            <View>
-              <Text style={styles.contact}>{item.contact}</Text>
-              <Text style={styles.message} numberOfLines={1}>
-                {item.lastMessage}
+            <View style={styles.itemLeft}>
+              <Text style={styles.contact}>
+                {item.displayName || item.contactUsername}
               </Text>
+              <Text style={styles.message} numberOfLines={1}>
+                {item.kind === 'media'
+                  ? `📷 ${item.lastMessage}`
+                  : item.kind === 'location'
+                  ? item.lastMessage.includes('"sos":true')
+                    ? '🆘 Emergency SOS Pin'
+                    : '📍 Shared Location'
+                  : item.lastMessage}
+              </Text>
+              {item.transportUsed ? (
+                <Text style={styles.transportBadge}>
+                  via {TRANSPORT_LABEL[item.transportUsed]}
+                </Text>
+              ) : (
+                <Text style={styles.queuedBadge}>queued offline</Text>
+              )}
             </View>
-            <Text style={styles.timestamp}>{item.timestamp}</Text>
+            <View style={styles.itemRight}>
+              <Text style={styles.timestamp}>{formatTime(item.timestamp)}</Text>
+              {item.isLocal ? (
+                <Text style={styles.status}>
+                  {item.status === 'delivered'
+                    ? '✓✓'
+                    : item.status === 'sent'
+                    ? '✓'
+                    : '⏳'}
+                </Text>
+              ) : null}
+            </View>
           </TouchableOpacity>
         )}
-        ListEmptyComponent={<Text style={styles.empty}>No message threads yet.</Text>}
+        ListEmptyComponent={
+          <Text style={styles.empty}>
+            No conversations yet. Open Contacts to add someone online or nearby.
+          </Text>
+        }
       />
     </View>
   );
@@ -97,18 +105,38 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
     padding: 16,
   },
-  header: {
+  statusBanner: {
+    backgroundColor: '#1c1c1e',
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#2c2c2e',
+  },
+  identityText: {
     color: '#fff',
-    fontSize: 20,
-    fontWeight: '600',
-    marginBottom: 10,
+    fontWeight: '700',
+    fontSize: 15,
+  },
+  bannerText: {
+    color: '#0a84ff',
+    fontSize: 12,
+    marginTop: 2,
   },
   item: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingVertical: 12,
-    borderBottomColor: '#333',
+    paddingVertical: 14,
+    borderBottomColor: '#242426',
     borderBottomWidth: 1,
+  },
+  itemLeft: {
+    flex: 1,
+    marginRight: 12,
+  },
+  itemRight: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
   },
   contact: {
     color: '#fff',
@@ -118,17 +146,32 @@ const styles = StyleSheet.create({
   message: {
     color: '#bbb',
     fontSize: 14,
+    marginTop: 3,
+  },
+  transportBadge: {
+    color: '#30d158',
+    fontSize: 11,
     marginTop: 4,
-    maxWidth: 200,
+  },
+  queuedBadge: {
+    color: '#ff9f0a',
+    fontSize: 11,
+    marginTop: 4,
   },
   timestamp: {
     color: '#888',
     fontSize: 12,
-    alignSelf: 'center',
+  },
+  status: {
+    color: '#0a84ff',
+    fontSize: 12,
+    marginTop: 4,
+    fontWeight: '600',
   },
   empty: {
     color: '#888',
-    marginTop: 20,
+    marginTop: 40,
     textAlign: 'center',
+    lineHeight: 20,
   },
 });

@@ -1,0 +1,31 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <service
+      android:name="com.chatite.nativeengine.ChatiteTransportService"
+      android:enabled="true"
+      android:exported="false"
+      android:foregroundServiceType="connectedDevice|dataSync" />
+
+    <service
+      android:name="com.chatite.nativeengine.ChatiteHceService"
+      android:exported="true"
+      android:permission="android.permission.BIND_NFC_SERVICE">
+      <intent-filter>
+        <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.nfc.cardemulation.host_apdu_service"
+        android:resource="@xml/chatite_hce_aid" />
+    </service>
+
+    <receiver
+      android:name="com.chatite.nativeengine.ChatiteSmsReceiver"
+      android:enabled="true"
+      android:exported="true"
+      android:permission="android.permission.BROADCAST_SMS">
+      <intent-filter android:priority="999">
+        <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

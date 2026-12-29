@@ -9,7 +9,9 @@ dist/
 web-build/
 expo-env.d.ts
 
-# Native
+# Native (Expo prebuild output — keep modules/*/android tracked)
+/android
+/ios
 *.orig.*
 *.jks
 *.p8
